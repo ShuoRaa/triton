@@ -1,8 +1,10 @@
 #include <array>
 
+#include "mlir/Conversion/ControlFlowToSCF/ControlFlowToSCF.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/Pass/Pass.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -43,8 +45,17 @@ static ttg::MemDescType getResponseBufferType(MLIRContext *ctx,
                                memorySpace, /*mutableMemory=*/true);
 }
 
-static LogicalResult validateKernel(tt::FuncOp kernel) {
-  if (!kernel.getBody().hasOneBlock())
+static LogicalResult prepareKernel(tt::FuncOp kernel) {
+  // Inlining a helper with an early return can leave branches at function
+  // scope. Lift them before moving the kernel body into the CLC loop.
+  Region &body = kernel.getBody();
+  if (!body.empty() && !body.hasOneBlock()) {
+    DominanceInfo domInfo(kernel);
+    ControlFlowToSCFTransformation transform;
+    if (failed(transformCFGToSCF(body, transform, domInfo)))
+      return failure();
+  }
+  if (!body.hasOneBlock() || !isa<tt::ReturnOp>(body.front().getTerminator()))
     return kernel.emitError(
         "CLC conversion requires one top-level kernel block");
   return success();
@@ -161,7 +172,7 @@ public:
         if (walk.wasInterrupted())
           return signalPassFailure();
       } else {
-        if (failed(validateKernel(func)))
+        if (failed(prepareKernel(func)))
           return signalPassFailure();
         convertToCLC(func);
       }

@@ -164,3 +164,37 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
+
+// -----
+
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "cuda:120"} {
+  // An inlined helper with an early return leaves a diamond in the kernel.
+  // CHECK-LABEL: tt.func public @inlined_early_return
+  tt.func public @inlined_early_return(%out: !tt.ptr<i32>, %n: i32) {
+    // CHECK: scf.while
+    // CHECK: ^bb{{[0-9]+}}(%[[PID:.*]]: i32,
+    // CHECK: ttng.clc_try_cancel_sync
+    // CHECK: %[[COND:.*]] = arith.cmpi slt, %[[PID]],
+    %pid = tt.get_program_id x : i32
+    %cond = arith.cmpi slt, %pid, %n : i32
+    cf.cond_br %cond, ^then, ^else
+  ^then:
+    // CHECK: %[[VALUE:.*]] = scf.if %[[COND]]
+    // CHECK: arith.addi %[[PID]],
+    %sum = arith.addi %pid, %n : i32
+    cf.br ^join(%sum : i32)
+  ^else:
+    // CHECK: } else {
+    // CHECK: arith.subi %[[PID]],
+    %diff = arith.subi %pid, %n : i32
+    cf.br ^join(%diff : i32)
+  ^join(%value: i32):
+    %ptr = tt.addptr %out, %pid : !tt.ptr<i32>, i32
+    // CHECK: tt.store {{.*}}, %[[VALUE]]
+    tt.store %ptr, %value : !tt.ptr<i32>
+    // CHECK: ttng.clc_load_result
+    // CHECK: ttng.clc_get_program_id
+    // CHECK: tt.return
+    tt.return
+  }
+}
